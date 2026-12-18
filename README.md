@@ -61,6 +61,10 @@ Give the listing (or each variation) a SKU on Etsy, and give the sliced file in
 Bambuddy the tag `sku:<SKU>`. Case does not matter. A product with several parts
 is one 3MF with several plates: all plates are queued.
 
+If each plate is a variant instead, give the file one tag per variant and end it
+with the plate number: `sku:<SKU>#<plate>`, for example `sku:VASE-RED#2`. The SKU
+on Etsy stays `VASE-RED`.
+
 With no file, or more than one, for a SKU nothing is queued and you get a
 notification. Add or fix the tag and the next poll picks the order up.
 

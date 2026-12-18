@@ -28,6 +28,13 @@ type PlateTarget struct {
 	Quantity int  `json:"quantity_target"`
 }
 
+func (t PlateTarget) plate() int {
+	if t.PlateID == nil {
+		return 1
+	}
+	return *t.PlateID
+}
+
 type BatchCreate struct {
 	Name           string        `json:"name"`
 	LibraryFileID  int           `json:"library_file_id"`

@@ -449,3 +449,25 @@ func TestConfig(t *testing.T) {
 		t.Fatal("accepted a 1s interval")
 	}
 }
+
+func TestTagForOnePlate(t *testing.T) {
+	w := newWorld(t)
+	w.file(1, 6, "sku:U6-21-B#1", "sku:U6-34-R #6", "sku:gone#7")
+	w.file(2, 1, "sku:single#1")
+	w.receipts = append(w.receipts, receipt(10, tx(1, "U6-34-R", 2), tx(2, "single", 1), tx(3, "gone", 1), tx(4, "U6-21-B#1", 1)))
+	w.poll()
+	w.restart()
+	w.poll()
+	if len(w.queued) != 2 {
+		t.Fatalf("%+v", w.queued)
+	}
+	if q := w.queued[0]; q.PlateID == nil || *q.PlateID != 6 || q.Quantity != 2 {
+		t.Fatalf("%+v", q)
+	}
+	if q := w.queued[1]; q.LibraryFileID != 2 || q.PlateID != nil {
+		t.Fatalf("%+v", q)
+	}
+	if !strings.HasPrefix(w.kinds(), "unknown_sku,unknown_sku") {
+		t.Fatal(w.kinds())
+	}
+}

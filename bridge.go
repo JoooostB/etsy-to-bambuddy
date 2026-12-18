@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -108,13 +110,31 @@ func (b *Bridge) Poll(ctx context.Context) error {
 
 func normalSKU(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
 
-func (b *Bridge) indexFiles(files []File) map[string][]File {
+// product is what a SKU tag points at: a whole file, or one plate of it.
+type product struct {
+	File
+	plate int // 0 is every plate
+}
+
+// A tag is "<prefix><SKU>" or "<prefix><SKU>#<plate>".
+var plateSuffix = regexp.MustCompile(`^(.*\S)\s*#([1-9][0-9]{0,3})$`)
+
+func (b *Bridge) indexFiles(files []File) map[string][]product {
 	prefix := strings.ToLower(b.cfg.SKUTagPrefix)
-	m := map[string][]File{}
+	m := map[string][]product{}
 	for _, f := range files {
 		for _, tag := range f.Tags {
-			if sku, ok := strings.CutPrefix(normalSKU(tag.Name), prefix); ok && normalSKU(sku) != "" {
-				m[normalSKU(sku)] = append(m[normalSKU(sku)], f)
+			sku, ok := strings.CutPrefix(normalSKU(tag.Name), prefix)
+			if !ok {
+				continue
+			}
+			p := product{File: f}
+			if x := plateSuffix.FindStringSubmatch(sku); x != nil {
+				sku = x[1]
+				p.plate, _ = strconv.Atoi(x[2]) // at most four digits
+			}
+			if sku = normalSKU(sku); sku != "" {
+				m[sku] = append(m[sku], p)
 			}
 		}
 	}
@@ -123,7 +143,7 @@ func (b *Bridge) indexFiles(files []File) map[string][]File {
 
 // line queues one order line. It returns true when nothing is left to do for it,
 // false when it has to be looked at again on the next poll.
-func (b *Bridge) line(ctx context.Context, r Receipt, t Transaction, bySKU map[string][]File) (bool, error) {
+func (b *Bridge) line(ctx context.Context, r Receipt, t Transaction, bySKU map[string][]product) (bool, error) {
 	if t.IsDigital {
 		return true, nil
 	}
@@ -157,7 +177,7 @@ func (b *Bridge) line(ctx context.Context, r Receipt, t Transaction, bySKU map[s
 		problem("unknown_sku", fmt.Sprintf("No file in Bambuddy has the tag %s%s.", b.cfg.SKUTagPrefix, t.SKU))
 		return false, nil
 	case len(files) > 1:
-		problem("ambiguous_sku", fmt.Sprintf("%d files in Bambuddy have the tag %s%s; keep one.", len(files), b.cfg.SKUTagPrefix, t.SKU))
+		problem("ambiguous_sku", fmt.Sprintf("%d tags in Bambuddy point at %s; keep one.", len(files), t.SKU))
 		return false, nil
 	}
 	file := files[0]
@@ -168,6 +188,14 @@ func (b *Bridge) line(ctx context.Context, r Receipt, t Transaction, bySKU map[s
 		return false, nil
 	} else if err != nil {
 		return false, err
+	}
+	if file.plate > 0 {
+		one := slices.DeleteFunc(slices.Clone(targets), func(x PlateTarget) bool { return x.plate() != file.plate })
+		if len(one) == 0 {
+			problem("unknown_sku", fmt.Sprintf("The tag for %s points at plate %d, which the file does not have.", t.SKU, file.plate))
+			return false, nil
+		}
+		targets = one
 	}
 	if batch == nil {
 		batch, err = b.bambuddy.CreateBatch(ctx, BatchCreate{
@@ -186,7 +214,7 @@ func (b *Bridge) line(ctx context.Context, r Receipt, t Transaction, bySKU map[s
 		} else if err != nil {
 			return false, err
 		}
-	} else if !samePlates(batch, file, targets) {
+	} else if !samePlates(batch, file.File, targets) {
 		problem("queue_failed", "The file for this SKU changed while the order was being queued; queue the rest by hand.")
 		return true, nil
 	}

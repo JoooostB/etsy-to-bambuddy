@@ -1,0 +1,4 @@
+/etsy-to-bambuddy
+/state/
+.env
+node_modules/

@@ -1,0 +1,39 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    "helpers:pinGitHubActionDigests",
+    "docker:pinDigests"
+  ],
+  "timezone": "Europe/Amsterdam",
+  "semanticCommits": "enabled",
+  "automerge": true,
+  "platformAutomerge": false,
+  "ignoreTests": false,
+  "packageRules": [
+    {
+      "description": "What ends up in the image has to be released: fix gives a patch, chore gives nothing",
+      "matchManagers": [
+        "dockerfile",
+        "gomod"
+      ],
+      "semanticCommitType": "fix"
+    },
+    {
+      "description": "Tooling only: no release",
+      "matchManagers": [
+        "github-actions",
+        "npm"
+      ],
+      "semanticCommitType": "chore"
+    },
+    {
+      "description": "These run with a token that can publish: leave time for a hijacked release to be noticed",
+      "matchManagers": [
+        "github-actions",
+        "npm"
+      ],
+      "minimumReleaseAge": "7 days"
+    }
+  ]
+}

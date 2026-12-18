@@ -113,11 +113,12 @@ func normalSKU(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
 // product is what a SKU tag points at: a whole file, or one plate of it.
 type product struct {
 	File
-	plate int // 0 is every plate
+	plate  int // 0 is every plate
+	pieces int // how many of the product one print gives
 }
 
-// A tag is "<prefix><SKU>" or "<prefix><SKU>#<plate>".
-var plateSuffix = regexp.MustCompile(`^(.*\S)\s*#([1-9][0-9]{0,3})$`)
+// A tag is "<prefix><SKU>", "<prefix><SKU>#<plate>" or "<prefix><SKU>#<plate>x<pieces>".
+var plateSuffix = regexp.MustCompile(`^(.*\S)\s*#([1-9][0-9]{0,3})(?:x([1-9][0-9]{0,3}))?$`)
 
 func (b *Bridge) indexFiles(files []File) map[string][]product {
 	prefix := strings.ToLower(b.cfg.SKUTagPrefix)
@@ -128,10 +129,13 @@ func (b *Bridge) indexFiles(files []File) map[string][]product {
 			if !ok {
 				continue
 			}
-			p := product{File: f}
+			p := product{File: f, pieces: 1}
 			if x := plateSuffix.FindStringSubmatch(sku); x != nil {
 				sku = x[1]
 				p.plate, _ = strconv.Atoi(x[2]) // at most four digits
+				if x[3] != "" {
+					p.pieces, _ = strconv.Atoi(x[3])
+				}
 			}
 			if sku = normalSKU(sku); sku != "" {
 				m[sku] = append(m[sku], p)
@@ -139,6 +143,43 @@ func (b *Bridge) indexFiles(files []File) map[string][]product {
 		}
 	}
 	return m
+}
+
+// conflicting reports whether the tags for one SKU leave a choice open. Several
+// are fine only as different plates of one file, each with its own number of pieces.
+func conflicting(products []product) bool {
+	pieces, plates := map[int]bool{}, map[int]bool{}
+	for _, p := range products {
+		if len(products) > 1 && (p.plate == 0 || p.ID != products[0].ID || pieces[p.pieces] || plates[p.plate]) {
+			return true
+		}
+		pieces[p.pieces], plates[p.plate] = true, true
+	}
+	return false
+}
+
+// plan picks the plates for quantity pieces, fullest plates first. all holds the
+// plates the file really has. The second result says why it is not possible.
+func plan(products []product, all []PlateTarget, quantity int) ([]PlateTarget, string) {
+	if products[0].plate == 0 {
+		return all, ""
+	}
+	products = slices.SortedFunc(slices.Values(products), func(a, b product) int { return b.pieces - a.pieces })
+	var out []PlateTarget
+	for _, p := range products {
+		i := slices.IndexFunc(all, func(t PlateTarget) bool { return t.plate() == p.plate })
+		if i < 0 {
+			return nil, fmt.Sprintf("points at plate %d, which the file does not have", p.plate)
+		}
+		if runs := quantity / p.pieces; runs > 0 {
+			out = append(out, PlateTarget{PlateID: all[i].PlateID, Quantity: runs})
+			quantity %= p.pieces
+		}
+	}
+	if quantity > 0 {
+		return nil, fmt.Sprintf("leaves %d over: tag a plate with a single piece too", quantity)
+	}
+	return out, ""
 }
 
 // line queues one order line. It returns true when nothing is left to do for it,
@@ -176,8 +217,8 @@ func (b *Bridge) line(ctx context.Context, r Receipt, t Transaction, bySKU map[s
 	case len(files) == 0:
 		problem("unknown_sku", fmt.Sprintf("No file in Bambuddy has the tag %s%s.", b.cfg.SKUTagPrefix, t.SKU))
 		return false, nil
-	case len(files) > 1:
-		problem("ambiguous_sku", fmt.Sprintf("%d tags in Bambuddy point at %s; keep one.", len(files), t.SKU))
+	case conflicting(files):
+		problem("ambiguous_sku", fmt.Sprintf("%d tags in Bambuddy for %s contradict each other.", len(files), t.SKU))
 		return false, nil
 	}
 	file := files[0]
@@ -189,13 +230,10 @@ func (b *Bridge) line(ctx context.Context, r Receipt, t Transaction, bySKU map[s
 	} else if err != nil {
 		return false, err
 	}
-	if file.plate > 0 {
-		one := slices.DeleteFunc(slices.Clone(targets), func(x PlateTarget) bool { return x.plate() != file.plate })
-		if len(one) == 0 {
-			problem("unknown_sku", fmt.Sprintf("The tag for %s points at plate %d, which the file does not have.", t.SKU, file.plate))
-			return false, nil
-		}
-		targets = one
+	targets, why := plan(files, targets, t.Quantity)
+	if why != "" {
+		problem("unknown_sku", fmt.Sprintf("The tag for %s %s.", t.SKU, why))
+		return false, nil
 	}
 	if batch == nil {
 		batch, err = b.bambuddy.CreateBatch(ctx, BatchCreate{

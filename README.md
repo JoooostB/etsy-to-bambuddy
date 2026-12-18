@@ -65,6 +65,10 @@ If each plate is a variant instead, give the file one tag per variant and end it
 with the plate number: `sku:<SKU>#<plate>`, for example `sku:VASE-RED#2`. The SKU
 on Etsy stays `VASE-RED`.
 
+For products that are often ordered in numbers, add plates with several pieces to
+the same file and tag them `sku:<SKU>#<plate>x<pieces>`. With `sku:VASE#1` and
+`sku:VASE#2x3`, an order of 4 becomes one print of plate 2 and one of plate 1.
+
 With no file, or more than one, for a SKU nothing is queued and you get a
 notification. Add or fix the tag and the next poll picks the order up.
 

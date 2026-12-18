@@ -471,3 +471,45 @@ func TestTagForOnePlate(t *testing.T) {
 		t.Fatal(w.kinds())
 	}
 }
+
+func TestPlatesWithSeveralPieces(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		tags   []string
+		qty    int
+		queued string // plate*runs
+		event  string
+	}{
+		{"one", []string{"sku:a#1", "sku:a#3x2", "sku:a#4X3"}, 1, "1*1", ""},
+		{"exact", []string{"sku:a#1", "sku:a#3x2", "sku:a#4X3"}, 2, "3*1", ""},
+		{"mixed", []string{"sku:a#1", "sku:a#3x2", "sku:a#4X3"}, 9 + 2, "4*3 3*1", ""},
+		{"with a single", []string{"sku:a#1", "sku:a#3x2"}, 5, "3*2 1*1", ""},
+		{"no single", []string{"sku:a#3x2"}, 3, "", "unknown_sku"},
+		{"same size twice", []string{"sku:a#1", "sku:a#2"}, 1, "", "ambiguous_sku"},
+		{"same plate twice", []string{"sku:a#1", "sku:a#1x2"}, 3, "", "ambiguous_sku"},
+		{"file and plate", []string{"sku:a", "sku:a#3x2"}, 1, "", "ambiguous_sku"},
+		{"no such plate", []string{"sku:a#1", "sku:a#9x2"}, 1, "", "unknown_sku"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld(t)
+			w.file(1, 4, tc.tags...)
+			w.receipts = append(w.receipts, receipt(10, tx(1, "a", tc.qty)))
+			w.poll()
+			w.restart()
+			w.poll()
+			var got []string
+			for _, q := range w.queued {
+				got = append(got, fmt.Sprintf("%d*%d", *q.PlateID, q.Quantity))
+			}
+			if strings.Join(got, " ") != tc.queued || !strings.HasPrefix(w.kinds(), tc.event) || (tc.event == "") != (w.kinds() == "") {
+				t.Fatalf("queued %v, events %q", got, w.kinds())
+			}
+		})
+	}
+	w := newWorld(t)
+	w.file(1, 2, "sku:a#1")
+	w.file(2, 2, "sku:a#2x2")
+	w.receipts = append(w.receipts, receipt(10, tx(1, "a", 2)))
+	w.poll()
+	w.want(0, "ambiguous_sku")
+}

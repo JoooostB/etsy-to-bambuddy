@@ -14,7 +14,7 @@ the ordered quantity. Jobs wait for a manual start unless `QUEUE_MANUAL_START=fa
 - Never queues an order line twice, also not after a crash or restart.
 - One small Go binary with no dependencies outside the standard library.
 
-Tested with Bambuddy 1.4.0.
+Tested with Bambuddy 1.4.0. Slicing per order needs 1.4.1.
 
 ## Getting started
 
@@ -69,10 +69,28 @@ For products that are often ordered in numbers, add plates with several pieces t
 the same file and tag them `sku:<SKU>#<plate>x<pieces>`. With `sku:VASE#1` and
 `sku:VASE#2x3`, an order of 4 becomes one print of plate 2 and one of plate 1.
 
+### Slicing per order
+
+With a [slicer API](https://github.com/maziggy/bambuddy) connected to Bambuddy you
+can put the same tags on the project (`.3mf`) instead of on the sliced file
+(`.gcode.3mf`). The bridge then has the ordered quantity sliced onto as few beds as
+possible: if 3 fit on a bed, an order of 8 becomes two prints of 3 and one of 2.
+Plates with several pieces are no longer needed.
+
+- The settings saved in the project are used: printer, filament, bed type and all.
+  Save it in Bambu Studio exactly as you want it printed.
+- Above one copy Bambu Studio arranges the bed itself. A single copy stays where
+  you put it.
+- Sliced files stay in the folder of the project, as `<name> - plate 2 x3 [4].gcode.3mf`,
+  and are used again. To change a product, upload the new project and move the tag.
+- If slicing fails, nothing of that order line is queued and you get a notification.
+
+Move the tag, do not copy it: a SKU that is on both files is refused.
+
+### Good to know
+
 With no file, or more than one, for a SKU nothing is queued and you get a
 notification. Add or fix the tag and the next poll picks the order up.
-
-Good to know:
 
 - Orders placed before the first login are ignored.
 - Personalisation texts are not read. Check those orders on Etsy before you start the print.
@@ -85,7 +103,7 @@ Good to know:
 | `ETSY_KEYSTRING`, `ETSY_SHARED_SECRET` | required | Etsy app credentials |
 | `ETSY_REDIRECT_URI` | `https://localhost/etsy-to-bambuddy/callback` | must match the Etsy app |
 | `BAMBUDDY_URL` | `http://bambuddy:8000` | |
-| `BAMBUDDY_API_KEY` | | only if Bambuddy has authentication on |
+| `BAMBUDDY_API_KEY` | | only if Bambuddy has authentication on; slicing also needs rights to upload and edit library files |
 | `HA_WEBHOOK_URL` | | Home Assistant webhook; without it problems are only logged |
 | `POLL_INTERVAL` | `5m` | |
 | `QUEUE_MANUAL_START` | `true` | `false` lets prints start on their own |

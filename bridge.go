@@ -14,22 +14,28 @@ import (
 	"time"
 )
 
-// Bridge turns Etsy order lines into Bambuddy batches. Each line becomes one
-// batch with external_ref "<receipt>:<transaction>", which Bambuddy keeps unique;
-// that makes every step safe to repeat after a crash.
+// Bridge turns Etsy order lines into Bambuddy batches. Each line becomes a batch
+// with external_ref "<receipt>:<transaction>", which Bambuddy keeps unique; that
+// makes every step safe to repeat after a crash. A line that the bridge slices
+// onto beds with different numbers of copies has a batch for each. The others add
+// ":<plate>x<copies>" to the ref and are queued before the one with the plain ref.
 type Bridge struct {
 	cfg      Config
 	etsy     *Etsy
 	bambuddy *Bambuddy
 	notify   *Notifier
 
-	done     map[int64]bool // receipts with nothing left to do
-	failures int
-	lastTick atomic.Int64
+	done      map[int64]bool   // receipts with nothing left to do
+	files     []File           // Bambuddy's library, as of this poll
+	fits      map[plateKey]int // most copies on one bed, once a bed was too full
+	sliceWait time.Duration
+	failures  int
+	lastTick  atomic.Int64
 }
 
 func newBridge(c Config, e *Etsy, b *Bambuddy, n *Notifier) *Bridge {
-	br := &Bridge{cfg: c, etsy: e, bambuddy: b, notify: n, done: map[int64]bool{}}
+	br := &Bridge{cfg: c, etsy: e, bambuddy: b, notify: n, done: map[int64]bool{},
+		fits: map[plateKey]int{}, sliceWait: time.Second}
 	br.lastTick.Store(time.Now().Unix())
 	return br
 }
@@ -90,6 +96,7 @@ func (b *Bridge) Poll(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		b.files = files
 		bySKU := b.indexFiles(files)
 		for _, r := range receipts {
 			complete := true
@@ -235,10 +242,49 @@ func (b *Bridge) line(ctx context.Context, r Receipt, t Transaction, bySKU map[s
 		problem("unknown_sku", fmt.Sprintf("The tag for %s %s.", t.SKU, why))
 		return false, nil
 	}
+	beds := []bed{{file: file.File, targets: targets, ref: ref}}
+	if file.project() {
+		beds, err = b.sliceBeds(ctx, file.File, targets, ref)
+		var se sliceError
+		if errors.As(err, &se) {
+			problem("queue_failed", "Slicing failed: "+se.Error())
+			return false, nil
+		} else if why, refused := refusal(err); refused {
+			problem("queue_failed", "Bambuddy refused to slice the file: "+why)
+			return false, nil
+		} else if err != nil {
+			return false, err
+		}
+	}
+	for _, x := range beds {
+		earlier := batch
+		if x.ref != ref {
+			if earlier, err = b.bambuddy.FindBatch(ctx, x.ref); err != nil {
+				return false, err
+			}
+		}
+		if ok, err := b.queue(ctx, r, t, x, earlier, problem); !ok || err != nil {
+			return false, err
+		}
+	}
+	slog.Info("order line queued", "receipt", r.ID, "transaction", t.ID, "sku", t.SKU, "quantity", t.Quantity, "batches", len(beds))
+	return true, nil
+}
+
+// queue puts a bed in the queue. batch is what an earlier attempt left, or nil.
+// It returns true when nothing is left to do for the bed.
+func (b *Bridge) queue(ctx context.Context, r Receipt, t Transaction, x bed, batch *Batch, problem func(kind, msg string)) (bool, error) {
+	if batch != nil && batch.Status != "active" {
+		return true, nil
+	}
 	if batch == nil {
+		name := fmt.Sprintf("Etsy %d %s", r.ID, strings.TrimSpace(t.SKU))
+		if x.copies > 1 {
+			name += fmt.Sprintf(" (%d per bed)", x.copies)
+		}
+		var err error
 		batch, err = b.bambuddy.CreateBatch(ctx, BatchCreate{
-			Name:          fmt.Sprintf("Etsy %d %s", r.ID, strings.TrimSpace(t.SKU)),
-			LibraryFileID: file.ID, Plates: targets, ExternalSource: externalSource, ExternalRef: ref,
+			Name: name, LibraryFileID: x.file.ID, Plates: x.targets, ExternalSource: externalSource, ExternalRef: x.ref,
 		})
 		var ae *apiError
 		if errors.As(err, &ae) && ae.Status == http.StatusConflict {
@@ -252,18 +298,18 @@ func (b *Bridge) line(ctx context.Context, r Receipt, t Transaction, bySKU map[s
 		} else if err != nil {
 			return false, err
 		}
-	} else if !samePlates(batch, file.File, targets) {
+	} else if !samePlates(batch, x.file, x.targets) {
 		problem("queue_failed", "The file for this SKU changed while the order was being queued; queue the rest by hand.")
 		return true, nil
 	}
 
-	for _, target := range targets {
+	for _, target := range x.targets {
 		if hasJobs(batch, target.PlateID) {
 			continue
 		}
 		err := b.bambuddy.Enqueue(ctx, QueueItem{
-			LibraryFileID: file.ID, BatchID: batch.ID, PlateID: target.PlateID, Quantity: target.Quantity,
-			Label: fmt.Sprintf("Etsy %d", r.ID), ManualStart: b.cfg.ManualStart, TargetModel: file.SlicedForModel,
+			LibraryFileID: x.file.ID, BatchID: batch.ID, PlateID: target.PlateID, Quantity: target.Quantity,
+			Label: fmt.Sprintf("Etsy %d", r.ID), ManualStart: b.cfg.ManualStart, TargetModel: x.file.SlicedForModel,
 		})
 		if why, refused := refusal(err); refused {
 			problem("queue_failed", "Bambuddy refused the print: "+why)
@@ -272,7 +318,6 @@ func (b *Bridge) line(ctx context.Context, r Receipt, t Transaction, bySKU map[s
 			return false, err
 		}
 	}
-	slog.Info("order line queued", "receipt", r.ID, "transaction", t.ID, "sku", t.SKU, "quantity", t.Quantity, "batch", batch.ID)
 	return true, nil
 }
 

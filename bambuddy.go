@@ -15,10 +15,19 @@ const externalSource = "etsy"
 
 type File struct {
 	ID             int    `json:"id"`
+	Filename       string `json:"filename"`
+	FileType       string `json:"file_type"`
 	SlicedForModel string `json:"sliced_for_model"`
 	Tags           []struct {
 		Name string `json:"name"`
 	} `json:"tags"`
+}
+
+// project reports whether the file is a Bambu Studio project that still has to be
+// sliced, as opposed to a print file.
+func (f File) project() bool {
+	name := strings.ToLower(f.Filename)
+	return f.FileType == "3mf" && strings.HasSuffix(name, ".3mf") && !strings.HasSuffix(name, ".gcode.3mf")
 }
 
 // PlateTarget says how many runs of a plate an order needs. PlateID is nil for
@@ -110,14 +119,23 @@ func (b *Bambuddy) Files(ctx context.Context) (files []File, err error) {
 	return
 }
 
+type plateList struct {
+	Plates []struct {
+		Index int `json:"index"`
+	} `json:"plates"`
+	Printer string `json:"embedded_printer"`
+	Process string `json:"embedded_process"`
+}
+
+func (b *Bambuddy) plates(ctx context.Context, fileID int) (r plateList, err error) {
+	err = b.call(ctx, http.MethodGet, fmt.Sprintf("/library/files/%d/plates", fileID), nil, &r)
+	return
+}
+
 // Targets returns what to print for quantity copies of the file: all its plates.
 func (b *Bambuddy) Targets(ctx context.Context, fileID, quantity int) ([]PlateTarget, error) {
-	var r struct {
-		Plates []struct {
-			Index int `json:"index"`
-		} `json:"plates"`
-	}
-	if err := b.call(ctx, http.MethodGet, fmt.Sprintf("/library/files/%d/plates", fileID), nil, &r); err != nil {
+	r, err := b.plates(ctx, fileID)
+	if err != nil {
 		return nil, err
 	}
 	if len(r.Plates) < 2 {

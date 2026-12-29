@@ -29,6 +29,10 @@ type world struct {
 	refuse    string // Bambuddy refuses queue items with this detail
 	failAfter int    // Bambuddy answers 500 after this many queue items, 0 is never
 	etsyDown  bool
+	bedFits   int      // copies the slicer gets on one bed
+	sliceFail string   // the slicer fails with this detail
+	slices    []string // slices made, as "<file>#<plate>x<copies>"
+	jobs      []map[string]any
 
 	store  *Store
 	etsy   *Etsy
@@ -89,7 +93,42 @@ func newWorld(t *testing.T) *world {
 		for i := range w.plates[id] {
 			plates = append(plates, map[string]int{"index": i + 1})
 		}
-		reply(rw, 200, map[string]any{"plates": plates})
+		reply(rw, 200, map[string]any{"plates": plates, "embedded_printer": "P1S 0.4", "embedded_process": "0.16mm"})
+	})
+	mux.HandleFunc("POST /api/v1/library/files/{id}/slice", func(rw http.ResponseWriter, r *http.Request) {
+		var in sliceRequest
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		if !in.UseEmbedded || in.Printer.ID == "" || in.Process.ID == "" || in.Filament.ID == "" {
+			t.Errorf("unexpected slice request %+v", in)
+		}
+		job := map[string]any{"status": "completed"}
+		switch {
+		case w.sliceFail != "":
+			job = map[string]any{"status": "failed", "error_detail": w.sliceFail}
+		case in.Copies > w.bedFits:
+			job = map[string]any{"status": "failed", "error_detail": "An error occurred when auto-arranging object(s)."}
+		default:
+			id := 100 + len(w.files)
+			w.files = append(w.files, map[string]any{"id": id, "filename": "sliced.gcode.3mf", "file_type": "gcode.3mf", "sliced_for_model": "P1S"})
+			w.slices = append(w.slices, fmt.Sprintf("%s#%dx%d", r.PathValue("id"), in.Plate, in.Copies))
+			job["result"] = map[string]any{"library_file_id": id}
+		}
+		w.jobs = append(w.jobs, map[string]any{"status": "running"}, job)
+		reply(rw, 202, map[string]any{"job_id": len(w.jobs) - 2})
+	})
+	mux.HandleFunc("GET /api/v1/slice-jobs/{id}", func(rw http.ResponseWriter, r *http.Request) {
+		var id int
+		fmt.Sscan(r.PathValue("id"), &id)
+		reply(rw, 200, w.jobs[id])
+		w.jobs[id] = w.jobs[id+1] // running first, then the outcome
+	})
+	mux.HandleFunc("PUT /api/v1/library/files/{id}", func(rw http.ResponseWriter, r *http.Request) {
+		for _, f := range w.files {
+			if fmt.Sprint(f["id"]) == r.PathValue("id") {
+				_ = json.NewDecoder(r.Body).Decode(&f)
+				reply(rw, 200, f)
+			}
+		}
 	})
 	mux.HandleFunc("GET /api/v1/queue/batches", func(rw http.ResponseWriter, r *http.Request) {
 		out := []*Batch{}
@@ -158,6 +197,7 @@ func (w *world) restart() {
 	w.etsy = newEtsy(w.cfg, w.store)
 	w.etsy.api = w.cfg.BambuddyURL + "/v3"
 	w.bridge = newBridge(w.cfg, w.etsy, newBambuddy(w.cfg), newNotifier(w.cfg.HAWebhookURL))
+	w.bridge.sliceWait = time.Millisecond
 }
 
 func (w *world) poll() {
@@ -174,6 +214,13 @@ func (w *world) file(id, plates int, tags ...string) {
 	}
 	w.files = append(w.files, map[string]any{"id": id, "sliced_for_model": "X1C", "tags": tt})
 	w.plates[id] = plates
+}
+
+// project adds a file that still has to be sliced.
+func (w *world) project(id, plates int, tags ...string) {
+	w.file(id, plates, tags...)
+	f := w.files[len(w.files)-1]
+	f["filename"], f["file_type"] = fmt.Sprintf("Thing %d.3mf", id), "3mf"
 }
 
 func tx(id int, sku any, qty int) map[string]any {
